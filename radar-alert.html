@@ -39,21 +39,20 @@
     #proximity-alert strong { color: #fef08a; }
 
     #status-bar {
-      position: fixed; bottom: 8px; left: 10px;
-      background: rgba(15, 23, 42, 0.9); border: 1px solid #334155;
-      color: #94a3b8; font-size: 11px; padding: 4px 8px; border-radius: 6px;
+      position: fixed; bottom: 8px; left: 10px; max-width: 85%;
+      background: rgba(15, 23, 42, 0.92); border: 1px solid #334155;
+      color: #cbd5e1; font-size: 11px; padding: 5px 9px; border-radius: 6px;
       z-index: 999;
     }
 
     #map { position: fixed; top: 56px; bottom: 0; left: 0; right: 0; z-index: 1; background: #090e1a; }
 
-    /* تحويل الخريطة إلى طابع رادار ليلي بدون الحاجة لمفتاح API */
     .radar-tiles {
       filter: invert(100%) hue-rotate(180deg) brightness(85%) contrast(115%);
     }
 
     #info-panel {
-      position: fixed; bottom: 42px; right: 14px; left: 14px; max-width: 390px;
+      position: fixed; bottom: 44px; right: 14px; left: 14px; max-width: 390px;
       background: rgba(15, 23, 42, 0.97); border: 1px solid #38bdf8;
       border-radius: 10px; padding: 14px; z-index: 1000; display: none;
       box-shadow: 0 10px 25px rgba(0,0,0,0.7);
@@ -131,7 +130,6 @@
 
     const map = L.map('map').setView([userLat, userLon], 6);
 
-    // استخدام خريطة OpenStreetMap القياسية مع فلتر رادار ليلي لتجنب رسالة API KEY
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       attribution: '&copy; OpenStreetMap',
       maxZoom: 18,
@@ -222,16 +220,40 @@
       });
     }
 
+    // محاولة جلب البيانات من عدة مصادر لتفادي حجب أو تأخر أي مصدر
+    async function fetchAircraftList() {
+      const endpoints = [
+        { name: 'adsb.lol', url: 'https://api.adsb.lol/v2/mil' },
+        { name: 'airplanes.live', url: 'https://api.airplanes.live/v2/mil' }
+      ];
+
+      let lastError = '';
+      for (const ep of endpoints) {
+        try {
+          setStatus(`جاري الاتصال بـ ${ep.name}...`);
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 8000);
+          const response = await fetch(ep.url, { signal: controller.signal });
+          clearTimeout(timer);
+
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const data = await response.json();
+          if (Array.isArray(data.ac)) {
+            return { list: data.ac, source: ep.name };
+          }
+        } catch (err) {
+          lastError = `${ep.name}: ${err.name === 'AbortError' ? 'انتهت المهلة' : err.message}`;
+        }
+      }
+      throw new Error(lastError || 'تعذر الوصول لمصادر البيانات');
+    }
+
     async function fetchMilitaryPlanes() {
-      setStatus('جاري تحديث بيانات الطيران العسكري...');
       try {
-        const response = await fetch('https://api.adsb.lol/v2/mil');
-        if (!response.ok) throw new Error('HTTP ' + response.status);
-        const data = await response.json();
-        const aircrafts = data.ac || [];
+        const { list: aircrafts, source } = await fetchAircraftList();
 
         document.getElementById('count').innerText = `${aircrafts.length} عسكرية`;
-        setStatus(`تم التحديث — إجمالي المرصود: ${aircrafts.length}`);
+        setStatus(`متصل (${source}) — المرصود: ${aircrafts.length}`);
 
         const activeHex = new Set();
         let nearbyAlerts = [];
@@ -297,7 +319,7 @@
 
         updateAlertBanner(nearbyAlerts);
       } catch (error) {
-        setStatus('تعذر جلب بيانات الطائرات (تحقق من الاتصال أو الـ VPN)');
+        setStatus(`تعذر جلب البيانات (${error.message})`);
       }
     }
 
