@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>رادار الطيران الحربي مع تنبيه الاقتراب</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: Tahoma, Arial, sans-serif; }
+    body { background: #0b0f19; color: #e2e8f0; overflow: hidden; }
+
+    #topbar {
+      position: fixed; top: 0; left: 0; right: 0; min-height: 56px;
+      background: rgba(15, 23, 42, 0.96); border-bottom: 1px solid #1e293b;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      padding: 6px 12px; gap: 8px; z-index: 1000;
+    }
+    #topbar h1 { font-size: 15px; color: #38bdf8; display: flex; align-items: center; gap: 6px; }
+    .badge {
+      background: #1e293b; color: #fff; font-size: 12px;
+      padding: 3px 8px; border-radius: 12px; border: 1px solid #334155;
+    }
+    .badge.alert { background: #dc2626; border-color: #f87171; animation: blink 1s infinite; }
+
+    .controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    button, select {
+      background: #1e293b; color: #f8fafc; border: 1px solid #334155;
+      padding: 5px 10px; border-radius: 6px; cursor: pointer; font-size: 12px;
+    }
+    button:hover { background: #2563eb; border-color: #2563eb; }
+
+    #proximity-alert {
+      position: fixed; top: 64px; left: 12px; right: 12px;
+      background: rgba(185, 28, 28, 0.96); border: 2px solid #fca5a5;
+      color: #fff; padding: 10px 14px; border-radius: 10px;
+      z-index: 1100; display: none; box-shadow: 0 8px 25px rgba(220, 38, 38, 0.5);
+      font-size: 13px; line-height: 1.5;
+    }
+    #proximity-alert strong { color: #fef08a; }
+
+    #map { position: fixed; top: 56px; bottom: 0; left: 0; right: 0; z-index: 1; }
+
+    #info-panel {
+      position: fixed; bottom: 14px; right: 14px; left: 14px; max-width: 390px;
+      background: rgba(15, 23, 42, 0.97); border: 1px solid #38bdf8;
+      border-radius: 10px; padding: 14px; z-index: 1000; display: none;
+      box-shadow: 0 10px 25px rgba(0,0,0,0.7);
+    }
+    #info-panel h3 { color: #38bdf8; margin-bottom: 8px; font-size: 15px; display: flex; justify-content: space-between; }
+    #info-panel p { font-size: 13px; margin: 4px 0; color: #cbd5e1; }
+    #info-panel span { color: #fff; font-weight: bold; }
+    .close-btn { background: transparent; border: none; color: #94a3b8; font-size: 17px; padding: 0; }
+
+    .plane-wrapper {
+      display: flex; align-items: center; justify-content: center;
+      position: relative;
+    }
+    .alert-ring {
+      position: absolute; width: 42px; height: 42px; border-radius: 50%;
+      background: rgba(239, 68, 68, 0.35); border: 2px solid #ef4444;
+      animation: pulse-red 1.2s infinite;
+    }
+
+    @keyframes pulse-red {
+      0% { transform: scale(0.7); opacity: 1; }
+      100% { transform: scale(1.6); opacity: 0; }
+    }
+    @keyframes blink {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.6; }
+    }
+  </style>
+</head>
+<body>
+
+  <div id="topbar">
+    <h1>
+      🛩️ رادار عسكري
+      <span class="badge" id="count">0</span>
+      <span class="badge" id="alert-badge">آمن</span>
+    </h1>
+    <div class="controls">
+      <label style="font-size:12px;">نطاق الخطر:</label>
+      <select id="radius-select" onchange="updateAlertRadius()">
+        <option value="150">150 كم</option>
+        <option value="300" selected>300 كم</option>
+        <option value="500">500 كم</option>
+        <option value="1000">1000 كم</option>
+      </select>
+      <button onclick="locateUser()">📍 موقعي</button>
+      <button onclick="fetchMilitaryPlanes()">تحديث</button>
+    </div>
+  </div>
+
+  <div id="proximity-alert"></div>
+
+  <div id="map"></div>
+
+  <div id="info-panel">
+    <h3>
+      <span id="p-callsign">بيانات الطائرة</span>
+      <button class="close-btn" onclick="closePanel()">✖</button>
+    </h3>
+    <p>رمز الطائرة (Hex): <span id="p-hex">-</span></p>
+    <p>نوع الطائرة: <span id="p-type">-</span></p>
+    <p>المسافة عن موقعك: <span id="p-dist">-</span></p>
+    <p>حالة الاقتراب: <span id="p-status">-</span></p>
+    <p>الارتفاع: <span id="p-alt">-</span></p>
+    <p>السرعة: <span id="p-speed">-</span></p>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    let userLat = 12.7855;
+    let userLon = 45.0187;
+    let alertRadiusKm = 300;
+    let previousDistances = {};
+
+    const map = L.map('map').setView([userLat, userLon], 6);
+
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+      attribution: '&copy; OpenStreetMap & CARTO',
+      maxZoom: 18
+    }).addTo(map);
+
+    let userMarker = L.circleMarker([userLat, userLon], {
+      radius: 8, fillColor: '#22c55e', color: '#ffffff', weight: 2, fillOpacity: 1
+    }).addTo(map).bindTooltip('موقعي الحالي', { permanent: false });
+
+    let alertCircle = L.circle([userLat, userLon], {
+      radius: alertRadiusKm * 1000,
+      color: '#ef4444',
+      weight: 1.5,
+      dashArray: '6, 6',
+      fillColor: '#ef4444',
+      fillOpacity: 0.06
+    }).addTo(map);
+
+    let markers = {};
+
+    function getDistanceKm(lat1, lon1, lat2, lon2) {
+      const R = 6371;
+      const dLat = (lat2 - lat1) * Math.PI / 180;
+      const dLon = (lon2 - lon1) * Math.PI / 180;
+      const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+        Math.sin(dLon / 2) * Math.sin(dLon / 2);
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function locateUser() {
+      if (!navigator.geolocation) {
+        alert('المتصفح لا يدعم تحديد الموقع الجغرافي. يمكنك الضغط على الخريطة لتحديد موقعك.');
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          userLat = pos.coords.latitude;
+          userLon = pos.coords.longitude;
+          userMarker.setLatLng([userLat, userLon]);
+          alertCircle.setLatLng([userLat, userLon]);
+          map.setView([userLat, userLon], 7);
+          fetchMilitaryPlanes();
+        },
+        () => {
+          alert('تعذر الوصول إلى GPS. اضغط على أي نقطة في الخريطة لتثبيت موقعك يدوياً.');
+        }
+      );
+    }
+
+    map.on('click', function (e) {
+      userLat = e.latlng.lat;
+      userLon = e.latlng.lng;
+      userMarker.setLatLng([userLat, userLon]);
+      alertCircle.setLatLng([userLat, userLon]);
+      fetchMilitaryPlanes();
+    });
+
+    function updateAlertRadius() {
+      alertRadiusKm = Number(document.getElementById('radius-select').value);
+      alertCircle.setRadius(alertRadiusKm * 1000);
+      fetchMilitaryPlanes();
+    }
+
+    function createPlaneIcon(heading, isApproachingAlert) {
+      const deg = heading || 0;
+      const fillColor = isApproachingAlert ? '#ef4444' : '#38bdf8';
+      const ringHtml = isApproachingAlert ? `<div class="alert-ring"></div>` : '';
+
+      return L.divIcon({
+        className: 'plane-icon',
+        html: `<div class="plane-wrapper" style="width: 36px; height: 36px;">
+                ${ringHtml}
+                <div style="transform: rotate(${deg}deg); width: 24px; height: 24px; z-index: 2;">
+                  <svg viewBox="0 0 24 24" fill="${fillColor}" stroke="#ffffff" stroke-width="1">
+                    <path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z"/>
+                  </svg>
+                </div>
+              </div>`,
+        iconSize: [36, 36],
+        iconAnchor: [18, 18]
+      });
+    }
+
+    async function fetchMilitaryPlanes() {
+      try {
+        const response = await fetch('https://api.adsb.lol/v2/mil');
+        const data = await response.json();
+        const aircrafts = data.ac || [];
+
+        document.getElementById('count').innerText = `${aircrafts.length} عسكرية`;
+
+        const activeHex = new Set();
+        let nearbyAlerts = [];
+
+        aircrafts.forEach(plane => {
+          if (plane.lat && plane.lon) {
+            const hex = plane.hex;
+            activeHex.add(hex);
+
+            const distKm = getDistanceKm(userLat, userLon, plane.lat, plane.lon);
+            const prevDist = previousDistances[hex];
+
+            let trend = 'ثابت';
+            if (prevDist !== undefined) {
+              if (distKm < prevDist - 0.5) trend = 'تقترب من موقعك';
+              else if (distKm > prevDist + 0.5) trend = 'تبتعد عن موقعك';
+            }
+            previousDistances[hex] = distKm;
+
+            const isInsideRadius = distKm <= alertRadiusKm;
+            if (isInsideRadius) {
+              nearbyAlerts.push({
+                callsign: (plane.flight || 'نداء مخفي').trim(),
+                type: plane.t || 'MIL',
+                dist: Math.round(distKm),
+                trend: trend
+              });
+            }
+
+            const enrichedPlane = { ...plane, distKm, trend, isInsideRadius };
+            const track = plane.track || 0;
+
+            if (markers[hex]) {
+              markers[hex].setLatLng([plane.lat, plane.lon]);
+              markers[hex].setIcon(createPlaneIcon(track, isInsideRadius));
+              markers[hex].planeData = enrichedPlane;
+            } else {
+              const marker = L.marker([plane.lat, plane.lon], {
+                icon: createPlaneIcon(track, isInsideRadius)
+              }).addTo(map);
+
+              marker.planeData = enrichedPlane;
+              marker.bindTooltip(
+                `${(plane.flight || 'MIL').trim()} (${Math.round(distKm)} كم)`,
+                { direction: 'top' }
+              );
+
+              marker.on('click', function () {
+                showPlaneDetails(this.planeData);
+              });
+
+              markers[hex] = marker;
+            }
+          }
+        });
+
+        for (let hex in markers) {
+          if (!activeHex.has(hex)) {
+            map.removeLayer(markers[hex]);
+            delete markers[hex];
+          }
+        }
+
+        updateAlertBanner(nearbyAlerts);
+      } catch (error) {
+        console.error('خطأ في جلب البيانات:', error);
+      }
+    }
+
+    function updateAlertBanner(alerts) {
+      const banner = document.getElementById('proximity-alert');
+      const badge = document.getElementById('alert-badge');
+
+      if (alerts.length > 0) {
+        alerts.sort((a, b) => a.dist - b.dist);
+        badge.className = 'badge alert';
+        badge.innerText = `تنبيه (${alerts.length})`;
+
+        const lines = alerts.slice(0, 3).map(a =>
+          `🔴 <strong>${a.callsign}</strong> (${a.type}) — تبعد <strong>${a.dist} كم</strong> (${a.trend})`
+        ).join('<br>');
+
+        banner.innerHTML = `<div><strong>⚠️ اقتراب طيران عسكري ضمن نطاق ${alertRadiusKm} كم:</strong><br>${lines}</div>`;
+        banner.style.display = 'block';
+      } else {
+        badge.className = 'badge';
+        badge.innerText = 'آمن';
+        banner.style.display = 'none';
+      }
+    }
+
+    function showPlaneDetails(p) {
+      document.getElementById('p-callsign').innerText = (p.flight || 'نداء مخفي').trim();
+      document.getElementById('p-hex').innerText = (p.hex || '-').toUpperCase();
+      document.getElementById('p-type').innerText = p.t || 'غير محدد';
+      document.getElementById('p-dist').innerText = p.distKm ? `${Math.round(p.distKm)} كم` : '-';
+      document.getElementById('p-status').innerText = p.isInsideRadius ? `🔴 ضمن نطاق التنبيه (${p.trend})` : p.trend;
+      document.getElementById('p-alt').innerText = p.alt_baro ? `${p.alt_baro} قدم` : 'على الأرض';
+      document.getElementById('p-speed').innerText = p.gs ? `${Math.round(p.gs * 1.852)} كم/س` : '-';
+      document.getElementById('info-panel').style.display = 'block';
+    }
+
+    function closePanel() {
+      document.getElementById('info-panel').style.display = 'none';
+    }
+
+    locateUser();
+    fetchMilitaryPlanes();
+    setInterval(fetchMilitaryPlanes, 10000);
+  </script>
+</body>
+</html>
