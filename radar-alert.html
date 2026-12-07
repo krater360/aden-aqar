@@ -114,6 +114,7 @@
       <button class="close-btn" onclick="closePanel()">✖</button>
     </h3>
     <p>رمز الطائرة (Hex): <span id="p-hex">-</span></p>
+    <p>التصنيف: <span id="p-category">-</span></p>
     <p>نوع الطائرة: <span id="p-type">-</span></p>
     <p>المسافة عن موقعك: <span id="p-dist">-</span></p>
     <p>حالة الاقتراب: <span id="p-status">-</span></p>
@@ -153,6 +154,21 @@
 
     function setStatus(msg) {
       document.getElementById('status-bar').innerText = msg;
+    }
+
+    // تصنيف مبدئي بناءً على رمز النوع (ICAO Type) المتوفر في البيانات
+    function classifyAircraft(typeCode) {
+      const t = (typeCode || '').toUpperCase();
+      if (['P8', 'P3', 'RC135', 'E3', 'E6', 'RQ4', 'MQ9', 'EP3'].includes(t)) {
+        return 'استطلاع / مراقبة / دورية';
+      }
+      if (['C17', 'C130', 'C5', 'A400', 'IL76', 'CN235', 'C295'].includes(t)) {
+        return 'نقل عسكري';
+      }
+      if (['KC135', 'KC10', 'KC46', 'A330'].includes(t)) {
+        return 'تزود بالوقود';
+      }
+      return 'طيران عسكري / حكومي';
     }
 
     function getDistanceKm(lat1, lon1, lat2, lon2) {
@@ -220,7 +236,6 @@
       });
     }
 
-    // محاولة جلب البيانات من عدة مصادر لتفادي حجب أو تأخر أي مصدر
     async function fetchAircraftList() {
       const endpoints = [
         { name: 'adsb.lol', url: 'https://api.adsb.lol/v2/mil' },
@@ -274,16 +289,19 @@
             previousDistances[hex] = distKm;
 
             const isInsideRadius = distKm <= alertRadiusKm;
+            const category = classifyAircraft(plane.t);
+
             if (isInsideRadius) {
               nearbyAlerts.push({
                 callsign: (plane.flight || 'نداء مخفي').trim(),
                 type: plane.t || 'MIL',
+                category,
                 dist: Math.round(distKm),
-                trend: trend
+                trend
               });
             }
 
-            const enrichedPlane = { ...plane, distKm, trend, isInsideRadius };
+            const enrichedPlane = { ...plane, distKm, trend, isInsideRadius, category };
             const track = plane.track || 0;
 
             if (markers[hex]) {
@@ -333,7 +351,7 @@
         badge.innerText = `تنبيه (${alerts.length})`;
 
         const lines = alerts.slice(0, 3).map(a =>
-          `🔴 <strong>${a.callsign}</strong> (${a.type}) — تبعد <strong>${a.dist} كم</strong> (${a.trend})`
+          `🔴 <strong>${a.callsign}</strong> [${a.category}] — تبعد <strong>${a.dist} كم</strong> (${a.trend})`
         ).join('<br>');
 
         banner.innerHTML = `<div><strong>⚠️ اقتراب طيران عسكري ضمن نطاق ${alertRadiusKm} كم:</strong><br>${lines}</div>`;
@@ -348,6 +366,7 @@
     function showPlaneDetails(p) {
       document.getElementById('p-callsign').innerText = (p.flight || 'نداء مخفي').trim();
       document.getElementById('p-hex').innerText = (p.hex || '-').toUpperCase();
+      document.getElementById('p-category').innerText = p.category || 'طيران عسكري / حكومي';
       document.getElementById('p-type').innerText = p.t || 'غير محدد';
       document.getElementById('p-dist').innerText = p.distKm ? `${Math.round(p.distKm)} كم` : '-';
       document.getElementById('p-status').innerText = p.isInsideRadius ? `🔴 ضمن نطاق التنبيه (${p.trend})` : p.trend;
